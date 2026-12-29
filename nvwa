@@ -2,7 +2,8 @@
 # nvwa — the Nüwa Foundation CLI: Create + Language + History for any agent swarm.
 #
 # Three capabilities, one command:
-#   Create   nvwa spawn [--name w1] [--agent claude] [--mission "..."]
+#   Create   nvwa spawn [--name w1] [--agent claude|pi] [--mission "..."]   (pi = bounded-memory worker)
+#            nvwa run --mission "..."     — one-shot pi worker: runs, prints, exits
 #   Language nvwa say <name> "<text>"     — send to an agent
 #            nvwa listen <name> [lines]   — read from an agent
 #   History  nvwa fact / nvwa intent / nvwa status / nvwa graph / nvwa recall ...
@@ -34,25 +35,40 @@ ROOT="${NVWA_ROOT:-$PWD/.nvwa}"
 MAX_WORKERS="${NVWA_MAX_WORKERS:-8}"
 mkdir -p "$ROOT"
 
+# pi worker backend (bounded context, files on disk, no key on disk) — see lib/agent-pi.sh
+# shellcheck source=lib/agent-pi.sh
+source "$SCRIPT_DIR/lib/agent-pi.sh"
+
 log() { printf '[nvwa] %s\n' "$*" >&2; }
 die() { printf '[nvwa] ERROR: %s\n' "$*" >&2; exit 1; }
 
 # ─── tmux primitives (same rules as sapper: send-keys -l only, never paste) ──
 pane_text()   { tmux capture-pane -pt "$SESSION:$1" 2>/dev/null; }
 
+# agent_kind <name> — "pi" or "claude", remembered at spawn time so say/list know
+# which readiness rule applies.
+agent_kind()   { local f="$ROOT/agents/$1.kind"; [[ -f "$f" ]] && cat "$f" || echo claude; }
+
+# input_empty <pane> <kind> — is nothing waiting to be submitted?
+input_empty() {
+  if [[ "$2" == pi ]]; then pi_input_empty "$1"; else printf '%s' "$1" | tail -10 | grep -qE '^❯[[:space:]]*$'; fi
+}
+
 send_literal() {
   # send text, then Enter — then VERIFY the input box is empty again; the CLI
   # can swallow the first Enter while still rendering long pasted text, so a
   # message would sit unsubmitted forever. Bounded re-Enter until the prompt
   # line is blank (mission-confirmation, same lesson as sapper's worker.sh).
-  local name="$1" text="$2" i pane
+  # pi panes are verified by their own rule (blank input area above the status bar).
+  local name="$1" text="$2" kind i pane
+  kind=$(agent_kind "$name")
   tmux send-keys -t "$SESSION:$name" -l -- "$text"
   sleep 0.5
   tmux send-keys -t "$SESSION:$name" Enter
   for i in 1 2 3 4; do
     sleep 0.8
     pane=$(tmux capture-pane -pt "$SESSION:$name" 2>/dev/null || true)
-    if printf '%s' "$pane" | tail -10 | grep -qE '^❯[[:space:]]*$'; then
+    if input_empty "$pane" "$kind"; then
       return 0
     fi
     tmux send-keys -t "$SESSION:$name" Enter
@@ -74,11 +90,19 @@ accept_dialogs() {
 }
 
 wait_input_box() {
-  local name="$1" waited=0 pane=""
+  # claude: a "❯" prompt line. pi: its status line shows the model id and the
+  # context gauge (e.g. "0.0%/200k (auto)   kimi-k3.2-flash • medium"); pi has no
+  # trust dialogues, so accept_dialogs is a no-op for it.
+  local name="$1" waited=0 pane="" kind
+  kind=$(agent_kind "$name")
   while (( waited < 60 )); do
     pane=$(pane_text "$name")
-    accept_dialogs "$name" "$pane" && { waited=$((waited+2)); continue; }
-    printf '%s' "$pane" | grep -q '❯' && return 0
+    if [[ "$kind" == pi ]]; then
+      pi_ready "$pane" && return 0
+    else
+      accept_dialogs "$name" "$pane" && { waited=$((waited+2)); continue; }
+      printf '%s' "$pane" | grep -q '❯' && return 0
+    fi
     sleep 1; waited=$((waited+1))
   done
   return 1
@@ -86,7 +110,7 @@ wait_input_box() {
 
 # ─── Create: spawn a new AI agent ────────────────────────────────────────────
 cmd_spawn() {
-  local name="" agent="${NVWA_AGENT:-claude}" mission="" minutes="" a
+  local name="" agent="${NVWA_AGENT:-claude}" mission="" minutes="" a kind=claude launch
   while (( $# )); do
     a=$1; shift
     case "$a" in
@@ -109,21 +133,54 @@ cmd_spawn() {
   # kill stale window if re-spawning same name
   tmux kill-window -t "$SESSION:$name" 2>/dev/null
 
-  # launch the agent
-  tmux new-window -d -t "$SESSION" -n "$name" \
-    "$agent 2>&1; echo NVWA_PANE_EXITED; exec sleep infinity"
-  log "$name: spawned ($agent)"
+  # launch the agent: `--agent pi` gets the bounded-context pi runtime (lib/agent-pi.sh);
+  # anything else is run verbatim as an interactive CLI, as before.
+  if pi_is_agent "$agent"; then
+    kind=pi
+    pi_prepare "$name"
+    launch="$(pi_launch_cmd "$name")"
+  else
+    launch="$agent 2>&1; echo NVWA_PANE_EXITED; exec sleep infinity"
+  fi
+  mkdir -p "$ROOT/agents"; printf '%s\n' "$kind" > "$ROOT/agents/$name.kind"
+  tmux new-window -d -t "$SESSION" -n "$name" "$launch"
+  log "$name: spawned ($kind)"
 
   # wait for input box, then send mission
   if wait_input_box "$name"; then
     if [[ -n "$mission" ]]; then
-      send_literal "$name" "$mission"
+      if [[ "$kind" == pi ]]; then
+        # pi folds long pastes and tmux mangles >3k-char sends: the mission goes to a
+        # file in the worker's agent dir and the pane gets a one-line pointer.
+        printf '%s\n' "$mission" > "$(pi_mission_file "$name")"
+        send_literal "$name" "$(pi_mission_text)"
+      else
+        send_literal "$name" "$mission"
+      fi
       log "$name: mission sent"
     fi
   else
     log "$name: input box never appeared (60s) — pane left for inspection"
   fi
-  printf 'SPAWNED %s agent=%s\n' "$name" "$agent"
+  printf 'SPAWNED %s agent=%s\n' "$name" "$kind"
+}
+
+# ─── Create (one-shot): run a mission non-interactively, process exits when done ─
+cmd_run() {
+  local name="" mission="" a
+  while (( $# )); do
+    a=$1; shift
+    case "$a" in
+      --name)    name="$1"; shift ;;
+      --mission) mission="$1"; shift ;;
+      -*) die "run: unknown option $a" ;;
+      *)  [[ -z "$mission" ]] && mission="$a" || die "run: unexpected argument $a" ;;
+    esac
+  done
+  [[ -n "$mission" ]] || die 'usage: nvwa run [--name NAME] --mission "..."'
+  [[ -n "$name" ]] || name="run$(date +%H%M%S)"
+  [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || die "run: name must be [A-Za-z0-9_-]"
+  pi_run_one_shot "$name" "$mission"
 }
 
 # ─── Language: say / listen ─────────────────────────────────────────────────
@@ -152,7 +209,7 @@ cmd_list() {
     local pane state="alive"
     pane=$(pane_text "$w" 2>/dev/null)
     printf '%s' "$pane" | grep -q 'NVWA_PANE_EXITED' && state="exited"
-    printf '%-12s %s\n' "$w" "$state"
+    printf '%-12s %-7s %s\n' "$w" "$(agent_kind "$w")" "$state"
   done
 }
 
@@ -174,6 +231,7 @@ cmd_board() {
 # ─── main dispatch ───────────────────────────────────────────────────────────
 case "${1:-}" in
   spawn)  shift; cmd_spawn "$@" ;;
+  run)    shift; cmd_run "$@" ;;
   say)    shift; cmd_say "$@" ;;
   listen) shift; cmd_listen "$@" ;;
   list)   shift; cmd_list "$@" ;;
@@ -186,6 +244,8 @@ nvwa — the Nüwa Foundation CLI (Create + Language + History)
 Create:
   spawn [--name NAME] [--agent CMD] [--mission "..."]    start a new AI agent
                                                           --agent: any interactive CLI (default: claude)
+                                                          --agent pi: bounded-context pi worker (~130 MB, files on disk)
+  run [--name NAME] --mission "..."                      one-shot pi worker: runs, prints, exits (no pane left behind)
   kill <name>                                             stop an agent
 
 Language:
@@ -202,8 +262,12 @@ History (same as fgc — shared fact-intent graph):
 
 Environment:
   NVWA_SESSION   tmux session name (default: nvwa)
-  NVWA_AGENT     default agent command for spawn (default: claude)
+  NVWA_AGENT     default agent command for spawn (default: claude; set to pi for the
+                 bounded-context pi worker)
   NVWA_MAX_WORKERS  max concurrent agents (default: 8)
+  pi worker (see lib/agent-pi.sh): NVWA_PI_PROVIDER, NVWA_PI_BASE_URL, NVWA_PI_MODEL,
+  NVWA_PI_API_KEY, NVWA_PI_CONTEXT_WINDOW (200000), NVWA_PI_MAX_TOKENS (32768),
+  NVWA_PI_RESERVE (33000), NVWA_PI_KEEP (20000), NVWA_CHANNEL_ENV ($ROOT/channel.env, 0600)
 USAGE
     ;;
   *)

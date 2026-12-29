@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — 2026-12-29
+
+### Added
+
+- **Workers on pi**: `nvwa spawn --agent pi` (or `NVWA_AGENT=pi`) runs a worker on
+  pi instead of Claude Code — ~130 MB RSS per pane against a 359 MB median for
+  Claude Code panes, because the context is bounded (compaction at
+  `contextWindow − 33000`, default window 200K) instead of growing. Sessions and
+  temp files go to `$ROOT/agents/<name>/` and `$ROOT/tmp` on disk, never a RAM-backed
+  `/tmp`. Keys are referenced by name in the generated `models.json` and resolved from
+  the pane's environment, so no key is written to disk. Mission text goes to a file and
+  the pane receives a one-line pointer (tmux mangles long sends; pi folds long pastes).
+  Readiness and "input empty" checks are pi-aware (status line with model id + context
+  gauge; blank input area between the two bottom borders). `nvwa run --mission "…"` is
+  the one-shot form: `pi -p`, prints, exits. See `docs/pi-workers.md`.
+- `tests/test_pi_agent.sh` — offline checks for the above (21 cases).
+
+### Changed
+
+- `nvwa list` prints the agent kind next to its state.
+- `send_literal` / `wait_input_box` pick the readiness rule by agent kind; the Claude
+  Code path is unchanged.
+
 ## 0.2.0 — 2026-09-24
 
 This release hardens the graph at the boundaries where a local JSON file, an
