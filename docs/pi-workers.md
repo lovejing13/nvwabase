@@ -1,8 +1,9 @@
 # Workers on pi — bounded memory, files on disk
 
-`nvwa spawn --agent pi` (or `NVWA_AGENT=pi`) runs a worker on **pi** (pi-coding-agent)
-instead of Claude Code. Same tmux substrate, same `say` / `listen` / `kill`; only the
-process in the pane changes.
+`nvwa spawn` runs a worker on **pi** (pi-coding-agent) whenever `pi` is on PATH —
+that is the default since this backend landed; pass `--agent claude` for deep work, or
+set `NVWA_AGENT=claude` to restore the old default for a whole shell. Same tmux
+substrate, same `say` / `listen` / `kill`; only the process in the pane changes.
 
 ## Why
 
@@ -53,20 +54,20 @@ the two bottom border lines is blank.
 | `NVWA_PI_CONTEXT_WINDOW` | `200000` | effective window; compaction at window − reserve |
 | `NVWA_PI_MAX_TOKENS` | `32768` | per-turn output cap |
 | `NVWA_PI_RESERVE` / `NVWA_PI_KEEP` | `33000` / `20000` | compaction reserve / tokens kept verbatim |
-| `NVWA_CHANNEL_ENV` | `$ROOT/channel.env` | 0600 file sourced in the pane before launch (`NVWA_PI_API_KEY=…`) |
+| `NVWA_CHANNEL_ENV` | `$ROOT/channel.env`, else `~/.nvwa/channel.env` | 0600 file sourced in the pane before launch (`NVWA_PI_API_KEY=…`); explicit path wins, then project, then user-level |
 | `NVWA_PI_BIN` | `pi` | pi binary (needs pi ≥ 1.8 on PATH) |
 
-Setup once per root:
+Setup once per user (a project may override with its own `$ROOT/channel.env`):
 
 ```bash
-umask 077
-printf 'NVWA_PI_API_KEY=%s\n' "<key>" > "$(python3 -c 'import os;print(os.environ.get("NVWA_ROOT",".nvwa"))')/channel.env"
+umask 077; mkdir -p ~/.nvwa
+printf 'NVWA_PI_API_KEY=%s\n' "<key>" > ~/.nvwa/channel.env
 ```
 
-Then:
+Then, from any project:
 
 ```bash
-NVWA_AGENT=pi nvwa spawn --name w1 --mission "read the graph, work on intent i001"
+nvwa spawn --name w1 --mission "read the graph, work on intent i001"      # pi worker
 nvwa say w1 "what did you find?"
 nvwa run --name once --mission "summarize docs/ into one page"     # exits when done
 ```

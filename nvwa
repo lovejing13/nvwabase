@@ -110,7 +110,9 @@ wait_input_box() {
 
 # ─── Create: spawn a new AI agent ────────────────────────────────────────────
 cmd_spawn() {
-  local name="" agent="${NVWA_AGENT:-claude}" mission="" minutes="" a kind=claude launch
+  # default worker: pi when it is installed (bounded memory), else claude as before
+  local default_agent=claude; command -v pi >/dev/null 2>&1 && default_agent=pi
+  local name="" agent="${NVWA_AGENT:-$default_agent}" mission="" minutes="" a kind=claude launch
   while (( $# )); do
     a=$1; shift
     case "$a" in
@@ -243,7 +245,7 @@ nvwa — the Nüwa Foundation CLI (Create + Language + History)
 
 Create:
   spawn [--name NAME] [--agent CMD] [--mission "..."]    start a new AI agent
-                                                          --agent: any interactive CLI (default: claude)
+                                                          --agent: any interactive CLI (default: pi when installed, else claude)
                                                           --agent pi: bounded-context pi worker (~130 MB, files on disk)
   run [--name NAME] --mission "..."                      one-shot pi worker: runs, prints, exits (no pane left behind)
   kill <name>                                             stop an agent
@@ -262,8 +264,8 @@ History (same as fgc — shared fact-intent graph):
 
 Environment:
   NVWA_SESSION   tmux session name (default: nvwa)
-  NVWA_AGENT     default agent command for spawn (default: claude; set to pi for the
-                 bounded-context pi worker)
+  NVWA_AGENT     default agent command for spawn (default: pi when pi is on PATH — the
+                 bounded-context worker; else claude. --agent claude for deep work)
   NVWA_MAX_WORKERS  max concurrent agents (default: 8)
   pi worker (see lib/agent-pi.sh): NVWA_PI_PROVIDER, NVWA_PI_BASE_URL, NVWA_PI_MODEL,
   NVWA_PI_API_KEY, NVWA_PI_CONTEXT_WINDOW (200000), NVWA_PI_MAX_TOKENS (32768),

@@ -19,6 +19,9 @@
 
 ### Changed
 
+- `nvwa spawn` defaults to the pi worker when `pi` is on PATH (`NVWA_AGENT=claude` or
+  `--agent claude` restores the previous default). The channel env file resolves
+  `NVWA_CHANNEL_ENV` → `$ROOT/channel.env` → `~/.nvwa/channel.env`.
 - `nvwa list` prints the agent kind next to its state.
 - `send_literal` / `wait_input_box` pick the readiness rule by agent kind; the Claude
   Code path is unchanged.

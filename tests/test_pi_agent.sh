@@ -44,6 +44,12 @@ pi_input_empty "$(printf '%s\n' '──────�' 'Read mission.md please'
 pi_input_empty "$(printf '%s\n' '────────────' '' '────────────' '~/w' '0.0%/200k (auto)')" && ok "input_empty: idle, nothing typed" || bad "input_empty: idle"
 pi_input_empty "$(printf '%s\n' 'no borders here')" && bad "input_empty: no borders counted empty" || ok "input_empty: no borders -> not empty"
 
+# 3b. channel env resolution: explicit > $ROOT/channel.env > ~/.nvwa/channel.env
+( unset NVWA_CHANNEL_ENV; ROOT="$ROOT"
+  [[ "$(pi_channel_env)" == "$HOME/.nvwa/channel.env" ]] ) && ok "channel env: falls back to user-level" || bad "channel env: fallback"
+( export NVWA_CHANNEL_ENV=/tmp/x.env; [[ "$(pi_channel_env)" == /tmp/x.env ]] ) && ok "channel env: explicit wins" || bad "channel env: explicit"
+touch "$ROOT/channel.env"; ( unset NVWA_CHANNEL_ENV; [[ "$(pi_channel_env)" == "$ROOT/channel.env" ]] ) && ok "channel env: project-level wins over user-level" || bad "channel env: project-level"; rm -f "$ROOT/channel.env"
+
 # 4. agent detection + mission pointer
 pi_is_agent pi && pi_is_agent "pi --model x" && ok "pi_is_agent" || bad "pi_is_agent"
 pi_is_agent claude && bad "claude detected as pi" || ok "claude is not pi"

@@ -21,7 +21,8 @@
 #   NVWA_PI_MAX_TOKENS      per-turn output cap                     (default: 32768)
 #   NVWA_PI_RESERVE         compaction reserve                      (default: 33000)
 #   NVWA_PI_KEEP            tokens kept verbatim after compaction   (default: 20000)
-#   NVWA_CHANNEL_ENV        0600 file sourced before launch to export the key (default: $ROOT/channel.env)
+#   NVWA_CHANNEL_ENV        0600 file sourced before launch to export the key
+#                           (default: $ROOT/channel.env, else ~/.nvwa/channel.env)
 #   NVWA_PI_BIN             pi binary                               (default: pi on PATH)
 
 pi_is_agent() { [[ "$1" == "pi" || "$1" == pi\ * ]]; }
@@ -76,7 +77,7 @@ EOF
 
   # Launch script: the channel env file (0600) is sourced here, inside the pane's
   # process — the key lives in that process's environment only.
-  local chan="${NVWA_CHANNEL_ENV:-$ROOT/channel.env}"
+  local chan; chan="$(pi_channel_env)"
   cat > "$dir/launch.sh" <<EOF
 #!/usr/bin/env bash
 set -a; [ -f "$chan" ] && source "$chan"; set +a
@@ -84,6 +85,15 @@ export PI_CODING_AGENT_DIR="$dir" TMPDIR="$tmp" PI_OFFLINE=1
 cd "$work" && exec ${NVWA_PI_BIN:-pi} --model $provider/$model
 EOF
   chmod 700 "$dir/launch.sh"
+}
+
+# pi_channel_env — where the key lives: an explicit NVWA_CHANNEL_ENV, else the
+# project's $ROOT/channel.env, else the user-level ~/.nvwa/channel.env (0600). The file
+# is only ever sourced inside the pane's process; nvwa never reads it itself.
+pi_channel_env() {
+  if [[ -n "${NVWA_CHANNEL_ENV:-}" ]]; then printf '%s' "$NVWA_CHANNEL_ENV"
+  elif [[ -f "$ROOT/channel.env" ]]; then printf '%s/channel.env' "$ROOT"
+  else printf '%s/.nvwa/channel.env' "$HOME"; fi
 }
 
 # pi_launch_cmd <name> — the tmux command for a pi window (mirrors the claude shape).
@@ -126,7 +136,7 @@ pi_run_one_shot() {
   pi_prepare "$name"
   printf '%s\n' "$mission" > "$(pi_mission_file "$name")"
   local dir; dir="$(pi_agent_dir "$name")"
-  local chan="${NVWA_CHANNEL_ENV:-$ROOT/channel.env}"
+  local chan; chan="$(pi_channel_env)"
   ( set -a; [ -f "$chan" ] && source "$chan"; set +a
     export PI_CODING_AGENT_DIR="$dir" TMPDIR="$(pi_tmp_dir)"
     cd "$(pi_work_dir "$name")" && ${NVWA_PI_BIN:-pi} -p --model "${NVWA_PI_PROVIDER:-kimi}/${NVWA_PI_MODEL:-kimi-k3.2-flash}" "$(pi_mission_text "$name")" 2>&1 | tee "$dir/out.log" )
